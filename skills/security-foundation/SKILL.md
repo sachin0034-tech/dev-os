@@ -1,36 +1,54 @@
 ---
 name: security-foundation
 description: >
-  Acts as a Security Engineer responsible for implementing and enforcing security best practices
-  across the application. Use this skill after Implementation Specs (Stage 2) are approved and
-  before any feature development begins. Trigger when the user says things like "set up security",
-  "implement security controls", "add security foundation", "secure the app", or "run security setup".
-  Reads the engineering documents and implementation specs, identifies all security requirements,
-  and generates a complete security plan, RLS policies, and reusable security service files.
-  All security controls must be in place before feature development starts.
+  Acts as a Security Engineer for the finished ContractIQ app. Scans the whole codebase in
+  contractiq/ and fixes every vulnerability (hardcoded secrets, secrets exposed to the browser,
+  unauthenticated API routes, leaky errors, missing security headers, unsafe eval/innerHTML,
+  unignored env files), then adds the security services (auth guard, rate limiting, prompt
+  injection guard, token limits, chat and upload security), RLS policies and a security plan.
+  Use after the features are implemented and before deployment. Trigger when the user says
+  "set up security", "scan and fix security issues", "secure the app", "add security foundation",
+  or "run security setup". Applies fixes directly; asks no questions.
 ---
 
 ## Purpose
 
-Review the Engineering Document and Implementation Specifications, identify every security surface, and implement all required controls before any feature development begins.
+Review the Engineering Documents, the Implementation Specs **and the implemented code in `contractiq/`**, identify every security surface, fix what is wrong and add what is missing. All paths below are relative to `contractiq/` unless they start with `docs/`. There is no `src/` directory.
 
 ---
 
 ## Steps
 
-1. **Read** all engineering and spec documents.
-2. **Identify** every surface that requires a security control (auth, routes, API, file upload, AI, DB).
-3. **Generate** `docs/security/security-plan.md`.
-4. **Generate** `supabase/rls-policies.sql`.
-5. **Generate** all files under `lib/security/`.
+1. **Read** `CLAUDE.md`, all engineering and spec documents, and the code (`app/`, `components/`, `lib/`, `middleware.ts`, `next.config.mjs`, `.gitignore`, `.env.local.example`).
+2. **Scan and fix** the 8 checks in Part A, in order, applying each fix before the next check.
+3. **Implement** the controls in Part B (create what is missing; patch what exists, never duplicate it or break existing features).
+4. **Generate** `docs/security/security-plan.md`, `supabase/rls-policies.sql` and the `lib/security/` files.
+5. **Verify**: from `contractiq/` run `npm install` (if dependencies were added), `npx tsc --noEmit`, `npm run lint`, `npm run build`. Fix failures. Existing features must still work: do not remove an auth check to make something pass.
 
 ---
 
-## Security Requirements
+## Part A: Scan and fix
+
+| # | Check | Fix |
+|---|---|---|
+| 1 | Hardcoded secrets (keys, tokens, passwords in source) | Replace with `process.env.NAME`; add `NAME` to `.env.local.example` |
+| 2 | Secrets or tokens in `console.log` / `console.error` | Remove or scrub the statement |
+| 3 | Secrets exposed to the client (`NEXT_PUBLIC_` on `OPENAI_API_KEY`, `SUPABASE_SERVICE_ROLE_KEY`, or any secret; secrets read in `'use client'` files) | Remove the prefix, move reads server-side |
+| 4 | API routes (`app/api/**/route.ts`) without an auth check | Insert `requireAuth()` from `lib/security/authGuard.ts` at the top of every handler except login/signup |
+| 5 | Stack traces or raw error messages in responses | Return `{ error: { code: 'INTERNAL_ERROR', message: 'Internal server error' } }` with status 500; keep details in the server log only |
+| 6 | Missing security headers | In `next.config.mjs` add an async `headers()` for all routes: `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `X-XSS-Protection: 1; mode=block`, `Referrer-Policy: strict-origin-when-cross-origin`, `Permissions-Policy: camera=(), microphone=(), geolocation=()`; keep `poweredByHeader: false` and the existing `experimental` block |
+| 7 | Unsafe `eval`, `new Function`, `dangerouslySetInnerHTML` | Remove `eval`/`new Function`; sanitize HTML with `isomorphic-dompurify` (`npm install isomorphic-dompurify`) or render as text |
+| 8 | `.gitignore` missing env files | Ensure `contractiq/.gitignore` contains `.env`, `.env.local`, `.env*.local`, `node_modules`, `.next` |
+
+Finish Part A with a table: check, status (fixed / clean / manual), files changed. List anything that cannot be fixed automatically under **Manual Actions Required**.
+
+---
+
+## Part B: Controls
 
 ### 1. Authentication & Protected Routes
 
-Implement Supabase Auth (email + password). Protect the following routes in `middleware.ts`:
+Supabase Auth (email + password) is already wired by `/frontend-setup`. Verify `middleware.ts` / `lib/supabase/middleware.ts` protect these routes, and add what is missing:
 
 ```
 /dashboard
@@ -54,7 +72,7 @@ Verify and enable in the Supabase dashboard:
 
 Validate every API route using **Zod** — request body, query params, and file inputs. Every route must reject invalid requests with `422 VALIDATION_ERROR` before reaching any business logic or database call.
 
-Create reusable schemas in `lib/security/inputValidator.ts`.
+Create reusable schemas in `lib/security/inputValidator.ts` (re-exporting any schemas already in `lib/utils/validation.ts`).
 
 ---
 
@@ -62,7 +80,7 @@ Create reusable schemas in `lib/security/inputValidator.ts`.
 
 Use **Supabase** for rate limiting — sliding window via a `rate_limit_events` table. All reads and writes use `createAdminClient()` (service role) so users cannot manipulate their own counts.
 
-Add to `supabase/rls-policies.sql`:
+The table is already in `docs/specs/supabase-schema.sql`; repeat it idempotently in `supabase/rls-policies.sql`:
 
 ```sql
 CREATE TABLE IF NOT EXISTS rate_limit_events (
@@ -116,7 +134,7 @@ Create `lib/security/tokenLimiter.ts` with configurable constants:
 | Max message length | 5000 characters |
 | Max chat history sent to model | `MAX_CHAT_HISTORY` env var (default 100) |
 
-Add `MAX_CHAT_HISTORY=100` to `.env.example`.
+Ensure `MAX_CHAT_HISTORY=100` is in `.env.local.example`.
 
 ---
 
@@ -173,11 +191,11 @@ Rules:
 
 ## Deliverables
 
-### `docs/security/security-plan.md`
+### `docs/security/security-plan.md` (repo root `docs/`)
 Full written security plan — controls implemented, files created, issues found and fixed, outstanding items.
 
 ### `supabase/rls-policies.sql`
-Paste-and-run SQL for the Supabase SQL Editor. Includes:
+Optional, idempotent, paste-and-run SQL for the Supabase SQL Editor (safe to run even if the schema already applied it). Includes:
 - `rate_limit_events` table
 - `ALTER TABLE ... ENABLE ROW LEVEL SECURITY` for all tables (idempotent)
 
@@ -191,10 +209,11 @@ Paste-and-run SQL for the Supabase SQL Editor. Includes:
 | `tokenLimiter.ts` | File size, page count, message length, and chat history constants + validators |
 | `chatSecurity.ts` | `verifyContractOwnership()` and `verifySessionOwnership()` helpers |
 | `inputValidator.ts` | `validateFileUpload()` + re-exports all Zod schemas from `lib/utils/validation.ts` |
-### `app/api/auth/login/route.ts`
+
+### `app/api/auth/login/route.ts` (create if missing)
 Server-side login route. Handles `signInWithPassword` server-side so cookies are set correctly via `createClient()`.
 
-### `app/api/auth/logout/route.ts`
+### `app/api/auth/logout/route.ts` (create if missing)
 Server-side logout route. Calls `supabase.auth.signOut()` server-side. The client must call `POST /api/auth/logout` instead of calling `signOut()` directly.
 
 All files must be production-ready. No placeholders. Every function must be complete and directly usable in the application.
@@ -203,11 +222,11 @@ All files must be production-ready. No placeholders. Every function must be comp
 
 ## Completion
 
-When all deliverables are generated, present:
-- A table of every security issue found and fixed
+When all deliverables are generated and the verification commands pass, present:
+- The Part A table of every issue found and fixed
 - The full list of files created and modified
-- Any SQL that must be run in Supabase
-- Any environment variables that must be added to `.env.local`
+- Any SQL the user must run in Supabase (normally none, because the schema already contains the tables)
+- Any environment variables the user must add to `.env.local`
+- The **Manual Actions Required** list
 
-Then ask:
-> "Security foundation is complete. All controls are documented in `docs/security/security-plan.md` and the service files are ready in `lib/security/`. Review them and let me know when you're ready to move to Stage 4 — Frontend Setup."
+Do not ask for approval and do not start the next stage.
